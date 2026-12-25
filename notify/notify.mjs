@@ -48,7 +48,7 @@ for (const [addr, name] of Object.entries(cfg.大戶)) {
 }
 if (hits.length) {
   hits.sort((a, b) => b.v - a.v);
-  const text = hits.slice(0, 15).map(f => { const t = time(f.t); return `${f.d > 0 ? '🟢' : '🔴'} ${f.name} ${f.act} ${f.c}\n${fmt(f.v)} U，均價 ${price(f.v / f.q)}${Math.abs(f.pnl) >= 1 ? `，已實現 ${fmt(f.pnl, 1)} U` : ''}　${t.month}/${t.day} ${t.hour}:${t.minute}`; }).join('\n\n') + (hits.length > 15 ? `\n\n另有 ${hits.length - 15} 筆` : '') + '\n\n鏈上公開紀錄，可能延遲，非投資建議。';
+  const text = hits.slice(0, 15).map(f => { const t = time(f.t); return `${/^[平減]/.test(f.act) ? '⚪' : f.d > 0 ? '🟢' : '🔴'} ${f.name} ${f.act} ${f.c}\n${fmt(f.v)} U，均價 ${price(f.v / f.q)}${Math.abs(f.pnl) >= 1 ? `，毛利 ${fmt(f.pnl, 1)} U` : ''}　${t.month}/${t.day} ${t.hour}:${t.minute}`; }).join('\n\n') + (hits.length > 15 ? `\n\n另有 ${hits.length - 15} 筆` : '') + '\n\n鏈上公開紀錄，可能延遲，非投資建議。';
   await tg('sendMessage', { chat_id: chat, text, disable_web_page_preview: true });
 }
 mkdirSync(STATE.replace(/\/[^/]*$/, ''), { recursive: true }); writeFileSync(STATE, JSON.stringify(next));
