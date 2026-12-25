@@ -32,7 +32,7 @@ for (const [addr, name] of Object.entries(cfg.大戶)) {
   let rows; try { rows = await post(`${HL_BASE}/info`, { type: 'userFillsByTime', user: addr, startTime: from, aggregateByTime: true }, 'Hyperliquid'); } catch (e) { bad++; console.log(`${name}：${e.message}`); continue; }
   next[addr] = Math.max(last[addr] ?? now - 6e5, ...rows.map(x => x.time));
   const g = [];
-  for (const x of rows.filter(x => !/^[@#]|\//.test(x.coin)).sort((a, b) => a.time - b.time)) {
+  for (const x of rows.filter(x => !/^[@#]|[/:]/.test(x.coin)).sort((a, b) => a.time - b.time)) {
     const d = x.side === 'B' ? 1 : -1, q = +x.sz, p0 = +x.startPosition;
     let f = g.findLast(f => f.coin === x.coin && f.d === d && x.time - f.t < 6e5);
     if (!f) g.push(f = { name, coin: x.coin, d, t: x.time, p0, v: 0, q: 0, pnl: 0 });
