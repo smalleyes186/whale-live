@@ -31,10 +31,19 @@ for (const [addr, name] of Object.entries(cfg.大戶)) {
   const from = Math.max((last[addr] ?? now - 6e5) + 1, now - 216e5);
   let rows; try { rows = await post(`${HL_BASE}/info`, { type: 'userFillsByTime', user: addr, startTime: from, aggregateByTime: true }, 'Hyperliquid'); } catch (e) { bad++; console.log(`${name}：${e.message}`); continue; }
   next[addr] = Math.max(last[addr] ?? now - 6e5, ...rows.map(x => x.time));
-  const g = [];
+  // TWAP（系統分批自動下單）另外查；同一張 TWAP 累計到門檻只通知一次
+  const tk = 'T' + addr, tf = Math.max((last[tk] ?? now - 6e5) + 1, now - 216e5);
+  let tr = []; try { tr = (await post(`${HL_BASE}/info`, { type: 'userTwapSliceFillsByTime', user: addr, startTime: tf, aggregateByTime: true }, 'Hyperliquid')).map(x => x.fill).filter(Boolean); next[tk] = Math.max(tf - 1, ...tr.map(x => x.time)); } catch (e) { bad++; console.log(`${name}（TWAP）：${e.message}`); }
+  for (const x of tr.filter(x => !/^[@#]|[/:]/.test(x.coin)).sort((a, b) => a.time - b.time || (a.side === b.side ? (a.side === 'B' ? 1 : -1) * (a.startPosition - b.startPosition) : 0))) {
+    const d = x.side === 'B' ? 1 : -1, q = +x.sz, id = `W${addr}|${x.coin}|${d}`; let f = next[id];
+    if (!f || x.time - f.t > 9e5) f = next[id] = { name, coin: x.coin, d, t: x.time, p0: +x.startPosition, v: 0, q: 0, pnl: 0, tw: 1 };
+    f.t = x.time; f.v += q * x.px; f.q += q; f.pnl += +x.closedPnl; f.p1 = +x.startPosition + d * q; f.name = name;
+  }
+  for (const k of Object.keys(next)) if (k.startsWith('W') && now - next[k].t > 864e5) delete next[k];
+  const g = Object.entries(next).filter(([k, f]) => k.startsWith(`W${addr}|`) && !f.said).map(([, f]) => f);
   for (const x of rows.filter(x => !/^[@#]|[/:]/.test(x.coin)).sort((a, b) => a.time - b.time)) {
     const d = x.side === 'B' ? 1 : -1, q = +x.sz, p0 = +x.startPosition;
-    let f = g.findLast(f => f.coin === x.coin && f.d === d && x.time - f.t < 6e5);
+    let f = g.findLast(f => !f.tw && f.coin === x.coin && f.d === d && x.time - f.t < 6e5);
     if (!f) g.push(f = { name, coin: x.coin, d, t: x.time, p0, v: 0, q: 0, pnl: 0 });
     f.t = x.time; f.v += q * x.px; f.q += q; f.pnl += +x.closedPnl; f.p1 = p0 + d * q;
   }
@@ -42,13 +51,13 @@ for (const [addr, name] of Object.entries(cfg.大戶)) {
     const e = f.q * 1e-6, a = f.p0, b = f.p1;
     [f.k, f.act] = Math.abs(b) < e ? ['平倉', '平' + side(a)] : Math.abs(a) < e ? ['開倉', '開' + side(b)] : a * b < 0 ? ['開倉', '反手開' + side(b)] : Math.abs(b) > Math.abs(a) ? ['加倉', '加' + side(a)] : ['減倉', '減' + side(a)];
     f.c = f.coin.split(':').pop();
-    if (f.v >= cfg.最低金額 && cfg.動作.includes(f.k) && (!want.length || want.includes(f.c.toUpperCase()))) hits.push(f);
+    if (f.v >= cfg.最低金額 && cfg.動作.includes(f.k) && (!want.length || want.includes(f.c.toUpperCase()))) { hits.push(f); if (f.tw) f.said = 1; }
   }
   await wait(200);
 }
 if (hits.length) {
   hits.sort((a, b) => b.v - a.v);
-  const text = hits.slice(0, 15).map(f => { const t = time(f.t); return `${/^[平減]/.test(f.act) ? '⚪' : f.d > 0 ? '🟢' : '🔴'} ${f.name} ${f.act} ${f.c}\n${fmt(f.v)} U，均價 ${price(f.v / f.q)}${Math.abs(f.pnl) >= 1 ? `，毛利 ${fmt(f.pnl, 1)} U` : ''}　${t.month}/${t.day} ${t.hour}:${t.minute}`; }).join('\n\n') + (hits.length > 15 ? `\n\n另有 ${hits.length - 15} 筆` : '') + '\n\n鏈上公開紀錄，可能延遲，非投資建議。';
+  const text = hits.slice(0, 15).map(f => { const t = time(f.t); return `${/^[平減]/.test(f.act) ? '⚪' : f.d > 0 ? '🟢' : '🔴'} ${f.name} ${f.act} ${f.c}${f.tw ? '（TWAP 分批進行中）' : ''}\n${fmt(f.v)} U，均價 ${price(f.v / f.q)}${Math.abs(f.pnl) >= 1 ? `，毛利 ${fmt(f.pnl, 1)} U` : ''}　${t.month}/${t.day} ${t.hour}:${t.minute}`; }).join('\n\n') + (hits.length > 15 ? `\n\n另有 ${hits.length - 15} 筆` : '') + '\n\n鏈上公開紀錄，可能延遲，非投資建議。';
   await tg('sendMessage', { chat_id: chat, text, disable_web_page_preview: true });
 }
 mkdirSync(STATE.replace(/\/[^/]*$/, ''), { recursive: true }); writeFileSync(STATE, JSON.stringify(next));
