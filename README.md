@@ -1,12 +1,16 @@
 # 大戶即時監看
 
-即時顯示 Hyperliquid 公開錢包的成交，並把每筆交易還原成可回放的紀錄。資料來自 Hyperliquid 公開介面，不需要 API key。
+即時顯示 Hyperliquid 和 Lighter 公開帳戶的成交，並把每筆交易還原成可回放的紀錄。資料來自兩邊的公開介面，不需要 API key。
 
 本頁為鏈上公開數據整理，非投資建議，不含任何買賣訊號。數據可能延遲，標籤僅供參考。
 
+## Lighter 歷史每天自動更新
+
+`.github/workflows/lighter.yml` 每天補上前一天的 Lighter 成交，做法見 `lighter/README.md`。
+
 ## Telegram 通知
 
-`.github/workflows/notify.yml` 約每 5 分鐘查一次大戶新成交，符合 `notify/config.json` 條件就發到 Telegram。沒設定金鑰時不會做任何事。
+`.github/workflows/notify.yml` 排程設定每 5 分鐘查一次 Hyperliquid 大戶的新成交（GitHub 免費排程常常延後，實際可能隔好幾小時才執行一次），符合 `notify/config.json` 條件就發到 Telegram。沒設定金鑰時不會做任何事。
 
 1. 在 Telegram 找 `@BotFather`，傳 `/newbot`，照指示取得 token，再打開你的機器人按「開始」。
 2. 到 Settings → Secrets and variables → Actions，新增 `TELEGRAM_BOT_TOKEN`。

@@ -1,0 +1,35 @@
+name: 更新 Lighter 歷史
+on:
+  schedule:
+    # 官方每天約 07:04 UTC（台灣 15:04）公布前一天的資料。GitHub 排程可能延後或漏跑，所以排三次；已經更新過就不會再動
+    - cron: '23 8,13,19 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['lighter/**', '.github/workflows/lighter.yml']
+permissions:
+  contents: write
+concurrency: lighter-history
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: pip install -q --only-binary pyarrow pyarrow==27.0.0
+      - name: 補資料、檢查、換進網頁
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          for i in 1 2 3; do
+            ./lighter/update.sh
+            git add index.html lighter/days
+            if git diff --cached --quiet; then echo '已經是最新'; exit 0; fi
+            git commit -qm "更新 Lighter 歷史到 $(ls lighter/days | tail -1 | cut -c1-10)"
+            if git push -q; then exit 0; fi
+            git fetch -q origin main && git reset -q --hard origin/main
+          done
+          exit 1
