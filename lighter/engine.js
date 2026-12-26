@@ -100,12 +100,15 @@
     T.cut = !hit; return T;
   }
   const ltMerge = (L, P) => { const c = new Set(Object.keys(P || {}).map(i => LM[i])); return [...L.filter(p => !c.has(p.coin)), ...ltPos(P)]; };
+  /* 含可當擔保品的代幣；用官方強平價反推核對過 */
+  const ltMoney = x => +x.cross_asset_value || +x.collateral + x.positions.reduce((s, p) => s + +p.unrealized_pnl, 0);
   async function ltReal(a) {
-    const now = Math.floor(Date.now() / 1e3), get = async (resolution, start, n) => ((await lt('pnl', { by: 'index', value: ltId(a), resolution, start_timestamp: start, end_timestamp: now, count_back: n })).pnl || []).map(x => [x.timestamp * 1e3, x.trade_pnl]);
+    /* 第三欄是帳戶總值＝累計轉入 − 累計轉出 + 損益，跟官方 total_asset_value 對得上 */
+    const now = Math.floor(Date.now() / 1e3), get = async (resolution, start, n) => ((await lt('pnl', { by: 'index', value: ltId(a), resolution, start_timestamp: start, end_timestamp: now, count_back: n })).pnl || []).map(x => [x.timestamp * 1e3, x.trade_pnl, x.inflow - x.outflow + x.trade_pnl]);
     const d = await get('1d', 0, 1000), h = await get('1h', now - 6 * 86400, 144), x = await ltAcc(a), all = h.length > 1 ? [...d.filter(p => p[0] < h[0][0]), ...h] : d, m = all.filter(p => p[0] >= (now - 31 * 86400) * 1e3);
     if (all.length < 2 || m.length < 2) return null;
-    if (d.length < 1000) all.unshift([d[0][0] - 864e5, 0]);
-    return { m: sum(m), all: sum(all), av: +x.cross_asset_value || +x.collateral + x.positions.reduce((s, p) => s + +p.unrealized_pnl, 0) };
+    const val = L => L.map(p => [p[0], p[2]]), vm = val(m), va = val(all); if (d.length < 1000) all.unshift([d[0][0] - 864e5, 0]);
+    return { m: { ...sum(m), a: vm }, all: { ...sum(all), a: va }, av: ltMoney(x) };
   }
   /* 用錢包地址找 Lighter 帳號；一個錢包可以有好幾個子帳號，取倉位最大的那個 */
   async function ltFind(addr) {
@@ -189,9 +192,48 @@
     return null;
   }
   async function positions(user) {
-    if (isLt(user)) return { all: true, list: ltPos((await ltAcc(user)).positions) };
-    const list = parsePos(await info({ type: 'clearinghouseState', user })).list;
-    return { all: true, list };
+    if (isLt(user)) { const x = await ltAcc(user); return { all: true, list: ltPos(x.positions), eq: { v: ltMoney(x), m: 'l' } }; }
+    const [s, sp] = await Promise.all([info({ type: 'clearinghouseState', user }), info({ type: 'spotClearinghouseState', user }).catch(() => null)]);
+    return { all: true, list: parsePos(s).list, eq: sp && money(sp, [s]) };
+  }
+  /* 真正拿來撐倉位的錢。多數大戶用「統一帳戶」，保證金放在現貨那邊的 USDC，合約帳戶的數字只是其中一小部分；用官方強平價反推核對過。
+     u＝統一帳戶（USDC 總額）、p＝組合保證金（官方認列的抵押額）、d＝一般帳戶（合約帳戶淨值）、l＝Lighter */
+  const money = (sp, S) => {
+    const av = sp.tokenToAvailableAfterMaintenance?.find(x => x[0] === 0);
+    if (!av) return { v: +S[0].marginSummary.accountValue, m: 'd' };
+    if (sp.portfolioMarginEnabled) return { v: +av[1] + S.reduce((t, s) => t + +s.crossMaintenanceMarginUsed, 0), m: 'p' };
+    return { v: +(sp.balances.find(b => b.token === 0)?.total || 0), m: 'u' };
+  };
+  /* 提走：離開交易所的 USDC（提到鏈上錢包）。跟別的錢包之間轉入轉出另外算，不當成提走或存入；自己現貨、合約之間互轉不算 */
+  const CORE = '0x2000000000000000000000000000000000000000', GATE = ['0x6b9e773128f453f5c2c60935ee2de2cbc5390a24', CORE];
+  async function outs(user) {
+    if (isLt(user)) {
+      const l1 = (await ltAcc(user)).l1_address, page = async (path, key, more) => {
+        const L = []; let cursor = ''; L.cut = false;
+        for (let p = 0; ; p++) {
+          if (p === 14) { L.cut = true; break; }
+          const j = await lt(path, { account_index: ltId(user), ...more, ...(cursor ? { cursor } : {}) }), W = j[key] || [];
+          for (const x of W) if (x.asset_id === 3 && !/fail|cancel|reject/i.test(x.status)) L.push([x.timestamp, +x.amount]);
+          if (!W.length || !j.cursor || j.cursor === cursor) break; cursor = j.cursor;
+        }
+        return L.sort((a, b) => a[0] - b[0]);
+      };
+      const out = await page('withdraw/history', 'withdraws'), dep = await page('deposit/history', 'deposits', { l1_address: l1 }).catch(() => null);
+      return { out, in: dep, moved: [], got: [], cut: out.cut, icut: !!dep?.cut };
+    }
+    const seen = new Set(), o = { out: [], in: [], moved: [], got: [], cut: false }; let from = 0;
+    for (let p = 0; ; p++) {
+      if (p === 10) { o.cut = true; break; }
+      const L = await info({ type: 'userNonFundingLedgerUpdates', user, startTime: from }); let n = 0;
+      for (const x of L) {
+        const d = x.delta, k = x.time + x.hash + JSON.stringify(d); if (seen.has(k)) continue; seen.add(k); n++;
+        const a = d.user?.toLowerCase(), b = d.destination?.toLowerCase(), v = +(d.usdc ?? d.usdcValue ?? d.amount ?? 0), usd = (d.token ?? 'USDC') === 'USDC';
+        if (d.type === 'withdraw') o.out.push([x.time, v]); else if (d.type === 'deposit') o.in.push([x.time, v]);
+        else if (usd && b && a !== b && ['send', 'spotTransfer', 'internalTransfer', 'subAccountTransfer'].includes(d.type)) { if (a === user) { if (b === CORE) o.out.push([x.time, v]); else o.moved.push([x.time, v]); } else if (GATE.includes(a)) o.in.push([x.time, v]); else if (b === user) o.got.push([x.time, v]); }
+      }
+      if (L.length < 500 || !n) break; from = Math.max(...L.map(x => x.time)); await sleep(250);
+    }
+    o.out.sort((a, b) => a[0] - b[0]); return o;
   }
   const parsePos = s => ({ value: +s.marginSummary.accountValue, list: s.assetPositions.map(({ position: p }) => ({ coin: p.coin, szi: +p.szi, in: +p.entryPx, val: +p.positionValue, pnl: +p.unrealizedPnl, lev: p.leverage.value, liq: p.liquidationPx ? +p.liquidationPx : null, fund: -p.cumFunding.sinceOpen })) });
   /* 官方帳戶損益曲線：含未平倉、資金費率、手續費與所有子市場。全期取樣稀疏，尾段換成月／週／日的較密資料 */
@@ -202,9 +244,11 @@
     const p = Object.fromEntries(await info({ type: 'portfolio', user })), of = k => (p[k]?.pnlHistory || []).map(([t, v]) => [t, +v]);
     const join = (h, ks) => { for (const k of ks) { const s = of(k); if (s.length < 2 || !h.length) continue; const d = h.at(-1)[1] - s.at(-1)[1]; h = [...h.filter(x => x[0] < s[0][0]), ...s.map(([t, v]) => [t, v + d])]; } return h; };
     const m = join(of('perpMonth'), ['perpWeek', 'perpDay']), all = join(of('perpAllTime'), ['perpMonth', 'perpWeek', 'perpDay']);
+    /* 官方統計的整個帳戶總值，含現貨、質押、金庫 */
+    const vh = k => (p[k]?.accountValueHistory || []).map(([t, v]) => [t, +v]), tail = (h, ks) => { for (const k of ks) { const s = vh(k); if (s.length > 1 && h.length) h = [...h.filter(x => x[0] < s[0][0]), ...s]; } return h; };
     const av = +(p.perpDay?.accountValueHistory?.at(-1)?.[1] ?? p.perpAllTime?.accountValueHistory?.at(-1)?.[1] ?? 0);
-    return m.length > 1 && all.length > 1 ? { m: sum(m), all: sum(all), av } : null;
+    return m.length > 1 && all.length > 1 ? { m: { ...sum(m), a: tail(vh('month'), ['week', 'day']) }, all: { ...sum(all), a: tail(vh('allTime'), ['month', 'week', 'day']) }, av } : null;
   }
-  const api = { isLt, ltWait, ltPos, ltMerge, ltFillsOf, ltSince, ltFind, real, drop, isPerp, dexs: () => [''], parsePos, info, fills, trades, stats, candles, positions, sleep };
+  const api = { money, outs, isLt, ltWait, ltPos, ltMerge, ltFillsOf, ltSince, ltFind, real, drop, isPerp, dexs: () => [''], parsePos, info, fills, trades, stats, candles, positions, sleep };
   if (typeof module !== 'undefined') module.exports = api; else root.Whale = api;
 })(this);
